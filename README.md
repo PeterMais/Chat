@@ -30,4 +30,4 @@ Standard-Anbieter ist Mistral (`https://api.mistral.ai/v1`, Modell `mistral-larg
 
 - Der API-Key wird über `@AppStorage` in den Geräte-Einstellungen gespeichert — für Swift Playgrounds okay, aber nur Test-Keys verwenden.
 - Chatverlauf bleibt nur innerhalb der App-Sitzung erhalten; der Reset-Knopf (Pfeil) leert ihn.
-- Kontextfenster: die letzten 20 Nachrichten gehen mit an die API (`historyLimit` in `APIService.swift`).
+- Kontextfenster: die letzten 20 Nachrichten gehen mit an die API (`historyLimit` in `Sources/AIChat/App.swift`).
