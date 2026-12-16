@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 // MARK: - Modelle
 
@@ -11,12 +10,12 @@ struct Attachment: Identifiable, Equatable {
         case binary(mimeType: String)
     }
 
-    let id: UUID
+    let id: String
     let name: String
     let size: Int
     let kind: Kind
 
-    init(id: UUID = UUID(), name: String, data: Data) {
+    init(id: String = UUID().uuidString, name: String, data: Data) {
         self.id = id
         self.name = name
         self.size = data.count
@@ -99,12 +98,12 @@ struct ChatMessage: Identifiable, Equatable {
         case system
     }
 
-    let id: UUID
+    let id: String
     var role: Role
     var text: String
     var attachments: [Attachment]
 
-    init(id: UUID = UUID(), role: Role, text: String, attachments: [Attachment] = []) {
+    init(id: String = UUID().uuidString, role: Role, text: String, attachments: [Attachment] = []) {
         self.id = id
         self.role = role
         self.text = text
@@ -259,7 +258,7 @@ struct DocumentPickerView: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        let picker = UIDocumentPickerViewController(documentTypes: ["public.item"], in: .import)
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker
@@ -383,10 +382,10 @@ struct ChatView: View {
                 }
                 .padding()
             }
-            .onChange(of: messages.count) { _ in
+            .onChange(of: messages.count) { _, _ in
                 scrollToBottom(proxy)
             }
-            .onChange(of: isSending) { _ in
+            .onChange(of: isSending) { _, _ in
                 scrollToBottom(proxy)
             }
         }
