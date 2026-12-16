@@ -1,5 +1,5 @@
 import SwiftUI
-import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Modelle
 
@@ -51,10 +51,6 @@ struct Attachment: Identifiable, Equatable {
             return .text(content: text)
         }
 
-        if let text = String(data: data, encoding: .utf8), text.contains(where: { !$0.isPrintableFallback }) {
-            return .text(content: text)
-        }
-
         return .binary(mimeType: mime(for: ext))
     }
 
@@ -83,11 +79,13 @@ struct Attachment: Identifiable, Equatable {
         case .binary(let mime): return mime
         }
     }
-}
 
-extension Character {
-    var isPrintableFallback: Bool {
-        isASCII && !isLetter && !isNumber && !isPunctuation && !isWhitespace && self != "\n" && self != "\t"
+    var displaySize: String {
+        let kb = Double(size) / 1024
+        if kb < 1024 {
+            return String(format: "%.0f KB", kb)
+        }
+        return String(format: "%.1f MB", kb / 1024)
     }
 }
 
@@ -157,15 +155,15 @@ struct APIService {
     func send(messages: [ChatMessage]) async throws -> String {
         guard !apiKey.isEmpty else { throw APIError.missingAPIKey }
 
-        guard let url = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            .appendingPathComponent("chat/completions")) else {
+        let trimmedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmedBase + "/chat/completions") else {
             throw APIError.invalidURL
         }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 120
 
         let body: [String: Any] = [
@@ -182,7 +180,7 @@ struct APIService {
             throw APIError.invalidURL
         }
 
-        guard (200..<300).contains(http.statusCode) else {
+        guard http.statusCode >= 200, http.statusCode < 300 else {
             let errorBody = String(data: data, encoding: .utf8) ?? ""
             throw APIError.http(status: http.statusCode, body: errorBody)
         }
@@ -222,21 +220,19 @@ struct APIService {
             for attachment in message.attachments {
                 switch attachment.kind {
                 case .image(let imageData, let mediaType):
-                    let dataURL = "data:\(mediaType);base64,\(imageData.base64EncodedString())"
+                    let dataURL = "data:" + mediaType + ";base64," + imageData.base64EncodedString()
                     parts.append([
                         "type": "image_url",
                         "image_url": ["url": dataURL]
                     ])
                 case .text(let content):
-                    var textPart = "Dateianhang: \(attachment.name)\n\n"
-                    textPart += content
+                    let textPart = "Dateianhang: " + attachment.name + "\n\n" + content
                     parts.append(["type": "text", "text": textPart])
                 case .binary(let mimeType):
-                    let info = """
-                    Dateianhang: \(attachment.name)
-                    Typ: \(mimeType), Größe: \(ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file))
-                    Der Inhalt dieser Datei kann als Text nicht übermittelt werden.
-                    """
+                    let info = "Dateianhang: " + attachment.name
+                        + "\nTyp: " + mimeType
+                        + ", Größe: " + attachment.displaySize
+                        + "\nDer Inhalt dieser Datei kann als Text nicht übermittelt werden."
                     parts.append(["type": "text", "text": info])
                 }
             }
@@ -248,59 +244,20 @@ struct APIService {
     }
 }
 
-// MARK: - Dateipicker
-
-struct DocumentPickerView: UIViewControllerRepresentable {
-    var onPick: ([URL]) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(documentTypes: ["public.item"], in: .import)
-        picker.allowsMultipleSelection = true
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: ([URL]) -> Void
-
-        init(onPick: @escaping ([URL]) -> Void) {
-            self.onPick = onPick
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            onPick(urls)
-        }
-    }
-}
-
-extension URL {
-    func readAttachmentData() -> Data? {
-        let secure = startAccessingSecurityScopedResource()
-        defer { if secure { stopAccessingSecurityScopedResource() } }
-        return try? Data(contentsOf: self)
-    }
-}
-
 // MARK: - App
 
 @main
 struct AIChatApp: App {
     var body: some Scene {
         WindowGroup {
-            ChatView()
+            ContentView()
         }
     }
 }
 
 // MARK: - Chat-View
 
-struct ChatView: View {
+struct ContentView: View {
     @State private var messages: [ChatMessage] = []
     @State private var draft: String = ""
     @State private var pendingAttachments: [Attachment] = []
@@ -347,10 +304,12 @@ struct ChatView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView()
             }
-            .sheet(isPresented: $showFilePicker) {
-                DocumentPickerView { urls in
-                    handlePickedFiles(urls)
-                }
+            .fileImporter(
+                isPresented: $showFilePicker,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                handleFileImporter(result)
             }
         }
     }
@@ -371,10 +330,9 @@ struct ChatView: View {
                     if isSending {
                         HStack {
                             ProgressView()
-                                .padding(.leading, 20)
                             Text("denkt nach …")
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundColor(.secondary)
                             Spacer()
                         }
                         .id("thinking")
@@ -395,12 +353,12 @@ struct ChatView: View {
         VStack(spacing: 10) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 44))
-                .foregroundStyle(.tint)
-            Text("Schreib dem KI-Modell los.")
+                .foregroundColor(.accentColor)
+            Text("Schreib los, um mit dem KI-Modell zu chatten.")
                 .font(.headline)
             Text("Tippe auf das 📎-Symbol, um Dateien anzuhängen.")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundColor(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 80)
@@ -409,7 +367,7 @@ struct ChatView: View {
     private func errorBanner(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.yellow)
+                .foregroundColor(.yellow)
             Text(text)
                 .font(.footnote)
             Spacer()
@@ -442,8 +400,8 @@ struct ChatView: View {
                 TextField("Nachricht …", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(10)
-                    .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .background(Color.gray.opacity(0.15))
+                    .cornerRadius(14)
 
                 Button {
                     Task { await send() }
@@ -455,8 +413,8 @@ struct ChatView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .background(Color.gray.opacity(0.08))
         }
-        .background(.bar)
     }
 
     private var pendingAttachmentChips: some View {
@@ -479,13 +437,20 @@ struct ChatView: View {
         }
     }
 
-    private func handlePickedFiles(_ urls: [URL]) {
-        for url in urls {
-            guard let data = url.readAttachmentData() else {
-                errorMessage = "Datei konnte nicht gelesen werden: \(url.lastPathComponent)"
-                continue
+    private func handleFileImporter(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            for url in urls {
+                let secured = url.startAccessingSecurityScopedResource()
+                defer { if secured { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else {
+                    errorMessage = "Datei konnte nicht gelesen werden: " + url.lastPathComponent
+                    continue
+                }
+                pendingAttachments.append(Attachment(name: url.lastPathComponent, data: data))
             }
-            pendingAttachments.append(Attachment(name: url.lastPathComponent, data: data))
+        case .failure(let error):
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -538,8 +503,8 @@ struct AttachmentChip: View {
         .font(.footnote)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(Color(.secondarySystemBackground))
-        .clipShape(Capsule())
+        .background(Color.gray.opacity(0.15))
+        .cornerRadius(20)
     }
 
     private var icon: String {
@@ -556,31 +521,44 @@ struct AttachmentChip: View {
 struct MessageBubble: View {
     let message: ChatMessage
 
+    private var bubbleAlignment: HorizontalAlignment {
+        if message.role == .user {
+            return .trailing
+        }
+        return .leading
+    }
+
+    private var bubbleColor: Color {
+        if message.role == .user {
+            return Color.accentColor.opacity(0.85)
+        }
+        return Color.gray.opacity(0.15)
+    }
+
     var body: some View {
         HStack(alignment: .top) {
-            if message.role == .assistant { Spacer(minLength: 0) }
+            if message.role == .assistant {
+                Spacer(minLength: 0)
+            }
 
-            VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 6) {
+            VStack(alignment: bubbleAlignment, spacing: 6) {
                 if !message.attachments.isEmpty {
                     attachmentViews
                 }
 
                 if !message.text.isEmpty {
                     Text(message.text)
-                        .textSelection(.enabled)
                         .padding(12)
                         .background(bubbleColor)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .cornerRadius(16)
                 }
             }
 
-            if message.role == .user { Spacer(minLength: 0) }
+            if message.role == .user {
+                Spacer(minLength: 0)
+            }
         }
         .padding(.horizontal, 4)
-    }
-
-    private var bubbleColor: Color {
-        message.role == .user ? Color.accentColor.opacity(0.85) : Color(.secondarySystemBackground)
     }
 
     @ViewBuilder
@@ -606,14 +584,14 @@ struct MessageBubble: View {
                     Text(attachment.name)
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
-                    Text("\(attachment.displayKind) · \(ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file))")
+                    Text(attachment.displayKind + " · " + attachment.displaySize)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundColor(.secondary)
                 }
             }
             .padding(8)
-            .background(Color(.tertiarySystemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .background(Color.gray.opacity(0.1))
+            .cornerRadius(10)
         }
     }
 }
@@ -623,23 +601,30 @@ struct AttachmentImage: View {
 
     var body: some View {
         Group {
-            if case .image(let data, _) = attachment.kind,
-               let image = UIImage(data: data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 140, height: 140)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            if case .image(let data, _) = attachment.kind {
+                if let image = UIImage(data: data) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 140, height: 140)
+                        .cornerRadius(12)
+                } else {
+                    placeholderImage
+                }
             } else {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(.tertiarySystemBackground))
-                    .frame(width: 140, height: 140)
-                    .overlay {
-                        Image(systemName: "photo")
-                            .foregroundStyle(.secondary)
-                    }
+                placeholderImage
             }
         }
+    }
+
+    private var placeholderImage: some View {
+        RoundedRectangle(cornerRadius: 12)
+            .fill(Color.gray.opacity(0.1))
+            .frame(width: 140, height: 140)
+            .overlay(
+                Image(systemName: "photo")
+                    .foregroundColor(.secondary)
+            )
     }
 }
 
@@ -688,7 +673,7 @@ struct SettingsView: View {
                 Section {
                     Text("Der API-Key wird in den App-Einstellungen des Geräts gespeichert. Nutze in Swift Playgrounds nur Test-Keys und widerrufe sie, wenn du die App nicht mehr brauchst.")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundColor(.secondary)
                 }
             }
             .navigationTitle("Einstellungen")
